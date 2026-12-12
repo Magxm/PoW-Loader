@@ -21,7 +21,20 @@ namespace PoWDevTools
 
         private void Awake()
         {
-            new Harmony("pow.devtools").PatchAll(typeof(DevToolsPlugin).Assembly);
+            //Patching hook by hook (DevTools does not reference ModAPI), so one hook broken
+            //by a game update does not stop all the others
+            Harmony harmony = new Harmony("pow.devtools");
+            foreach (System.Type type in AccessTools.GetTypesFromAssembly(typeof(DevToolsPlugin).Assembly))
+            {
+                try
+                {
+                    harmony.CreateClassProcessor(type).Patch();
+                }
+                catch (System.Exception e)
+                {
+                    Logger.LogError("Could not apply hook " + type.FullName + ": " + e.Message);
+                }
+            }
 
             //The console is a MonoBehaviour the release build never creates: we create it, it handles F5 and draws itself
             _console = gameObject.AddComponent<CheatingConsole>();
