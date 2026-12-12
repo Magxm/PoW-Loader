@@ -43,6 +43,11 @@ namespace ModAPI
         {
             return _Config_Enabled.Value;
         }
+
+        /// <summary>
+        /// True once <see cref="IPoWMod.Load"/> ran, so only loaded mods get <see cref="IPoWMod.Unload"/>.
+        /// </summary>
+        public bool IsLoaded { get; set; }
     }
 
     [BepInDependency("gravydevsupreme.xunity.resourceredirector", BepInDependency.DependencyFlags.HardDependency)]
@@ -70,13 +75,13 @@ namespace ModAPI
 
         public static ModAPI GetInstance()
         {
-            if (!Chainloader.PluginInfos.ContainsKey("plugins.modapi"))
+            //Every mod using ModAPI declares it as a hard dependency, so it is always loaded first
+            if (!Chainloader.PluginInfos.TryGetValue("plugins.modapi", out PluginInfo info) || !(info.Instance is ModAPI modAPI))
             {
-                Debug.LogError("[ModAPI] Tried to obtain ModAPI Instance but it was not loaded!");
-                return null;
+                throw new System.InvalidOperationException("Tried to obtain the ModAPI instance but ModAPI is not loaded");
             }
 
-            return Chainloader.PluginInfos["plugins.modapi"].Instance as ModAPI;
+            return modAPI;
         }
 
         private Harmony _HM;
@@ -148,8 +153,9 @@ namespace ModAPI
                 var modWrapper = modEntry.Value;
                 if (modWrapper.IsEnabled())
                 {
-                    Debug.Log("[ModAPI] Loading Mod " + modWrapper.Mod.GetName());
+                    Debug.Log("[ModAPI] Loading Mod " + modWrapper.Mod.GetName() + " " + modWrapper.Mod.GetVersion());
                     modWrapper.Mod.Load();
+                    modWrapper.IsLoaded = true;
                 }
             }
 
@@ -162,26 +168,37 @@ namespace ModAPI
 
             //Hooking
             _HM = new Harmony("ModAPI");
-            //Patching hook by hook, so one hook broken by a game update (e.g. DataManager.ReadData became ambiguous with ReadData<T>) does not stop all the others.
-            foreach (System.Type type in AccessTools.GetTypesFromAssembly(typeof(ModAPI).Assembly))
-            {
-                try
-                {
-                    _HM.CreateClassProcessor(type).Patch();
-                }
-                catch (System.Exception e)
-                {
-                    Debug.LogError("[ModAPI] Could not apply hook " + type.FullName + ": " + e.Message);
-                }
-            }
+            HookPatcher.PatchHooks(_HM, typeof(ModAPI).Assembly, "ModAPI");
 
             //Initing in game console (basically just a log viewer right now)
             UI.Console.Init();
         }
 
+        private void UnloadMods()
+        {
+            //Reverse load order, so a mod can still rely on the mods loaded before it while unloading
+            for (int i = _Mods.Count - 1; i >= 0; i--)
+            {
+                PoWMod_Wrapper modWrapper = _Mods.Values[i];
+                if (!modWrapper.IsLoaded)
+                    continue;
+
+                try
+                {
+                    modWrapper.Mod.Unload();
+                }
+                catch (System.Exception e)
+                {
+                    Debug.LogError("[ModAPI] " + modWrapper.Mod.GetName() + " failed to unload: " + e);
+                }
+                modWrapper.IsLoaded = false;
+            }
+        }
+
         private void OnDestroy()
         {
             //Cleaning up in reverse order in which we set everything up.
+            UnloadMods();
             UI.Console.Unload();
 
             _HM.UnpatchAll("ModAPI");
