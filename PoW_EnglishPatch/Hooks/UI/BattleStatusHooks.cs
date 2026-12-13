@@ -375,7 +375,7 @@ namespace EnglishPatch.Hooks
         private const float Gap = 8f;
 
         //Position and size each part has in the prefab, the popup is updated for every item
-        private static readonly Dictionary<RectTransform, Vector2[]> _Original = new Dictionary<RectTransform, Vector2[]>();
+        private static readonly Dictionary<RectTransform, RectGeometry> _Original = new Dictionary<RectTransform, RectGeometry>();
 
         public static void Layout(WGPropsIntroduction popup, Text info, Text condition, Text effect, int minSize)
         {
@@ -445,14 +445,7 @@ namespace EnglishPatch.Hooks
             {
                 return;
             }
-            if (!_Original.TryGetValue(rect, out Vector2[] original))
-            {
-                original = new[] { rect.anchoredPosition, rect.sizeDelta };
-                TextUtil.Prune(_Original);
-                _Original[rect] = original;
-            }
-            rect.anchoredPosition = original[0];
-            rect.sizeDelta = original[1];
+            RectGeometry.Restore(_Original, rect);
         }
 
         //Moves the bottom edge of a rect down by down (up when negative), the top edge stays, whatever its pivot

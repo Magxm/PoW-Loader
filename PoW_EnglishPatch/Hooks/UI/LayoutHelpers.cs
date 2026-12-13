@@ -133,6 +133,28 @@ namespace EnglishPatch.Hooks
      * plate behind them (the nearest image around the label, at most a few times as tall as the letters).
      * Moved from where the label is in the prefab every time, nothing moves when no plate is found.
      */
+    /*
+     * Size and position a rect has in the prefab, kept the first time it is seen: widgets are reused and placed again and
+     * again, every placing starts from these.
+     */
+    internal struct RectGeometry
+    {
+        public Vector2 SizeDelta;
+        public Vector2 AnchoredPosition;
+
+        public static void Restore(Dictionary<RectTransform, RectGeometry> originals, RectTransform rect)
+        {
+            if (!originals.TryGetValue(rect, out RectGeometry original))
+            {
+                original = new RectGeometry { SizeDelta = rect.sizeDelta, AnchoredPosition = rect.anchoredPosition };
+                TextUtil.Prune(originals);
+                originals[rect] = original;
+            }
+            rect.sizeDelta = original.SizeDelta;
+            rect.anchoredPosition = original.AnchoredPosition;
+        }
+    }
+
     internal static class PlateCenter
     {
         private static readonly Dictionary<RectTransform, Vector2> _Origin = new Dictionary<RectTransform, Vector2>();
@@ -174,8 +196,28 @@ namespace EnglishPatch.Hooks
             RectTransform target = plate != null ? plate.rectTransform : rect;
             Vector3 middle = plate != null ? InkLayout.DrawnMiddle(plate) : rect.TransformPoint(rect.rect.center);
             Vector3 plateSize = rect.parent.InverseTransformVector(target.TransformVector(target.rect.size));
-            //Within the plate, a bigger move is a measure gone wrong
-            InkLayout.MoveInk(rect, origin, ink.Value, middle, new Vector2(Mathf.Abs(plateSize.x) / 4f, Mathf.Abs(plateSize.y) / 2f), out _);
+            //Within the plate, a bigger move is a measure gone wrong, unless the letters moved there fit inside the plate
+            if (!InkLayout.MoveInk(rect, origin, ink.Value, middle, new Vector2(Mathf.Abs(plateSize.x) / 4f, Mathf.Abs(plateSize.y) / 2f), out Vector3 shift)
+                && InkFits(text, target, middle - ink.Value))
+            {
+                rect.anchoredPosition = origin + new Vector2(shift.x, shift.y);
+            }
+        }
+
+        //Whether the drawn letters, moved by move (world), are inside the plate
+        private static bool InkFits(Text text, RectTransform plate, Vector3 move)
+        {
+            Rect? ink = InkLayout.InkRect(text);
+            if (ink == null)
+            {
+                return false;
+            }
+            Vector3[] corners = new Vector3[4];
+            plate.GetWorldCorners(corners);
+            Rect moved = ink.Value;
+            moved.position += new Vector2(move.x, move.y);
+            return moved.xMin >= Mathf.Min(corners[0].x, corners[2].x) && moved.xMax <= Mathf.Max(corners[0].x, corners[2].x)
+                && moved.yMin >= Mathf.Min(corners[0].y, corners[1].y) && moved.yMax <= Mathf.Max(corners[0].y, corners[1].y);
         }
 
         private static string Path(Transform t)

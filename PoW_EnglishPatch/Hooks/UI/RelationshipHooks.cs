@@ -107,7 +107,7 @@ namespace EnglishPatch.Hooks
                 {
                     float shrink = rect.rect.width - width;
                     rect.sizeDelta -= new Vector2(shrink, 0f);
-                    rect.anchoredPosition -= new Vector2(shrink * (1f - rect.pivot.x), 0f);
+                    rect.anchoredPosition -= new Vector2(shrink * rect.pivot.x, 0f);
                 }
 
                 content.text = content.text.Replace('\u00A0', ' ');

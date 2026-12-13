@@ -286,7 +286,7 @@ namespace EnglishPatch.Hooks
     public static class InfoBox
     {
         //Size and position each box has in the prefab, so we always change it from there
-        private static readonly Dictionary<RectTransform, Vector2[]> _Original = new Dictionary<RectTransform, Vector2[]>();
+        private static readonly Dictionary<RectTransform, RectGeometry> _Original = new Dictionary<RectTransform, RectGeometry>();
 
         public static void Grow(Text text, float minGrow, int minSize)
         {
@@ -453,14 +453,7 @@ namespace EnglishPatch.Hooks
             {
                 return;
             }
-            if (!_Original.TryGetValue(box, out Vector2[] original))
-            {
-                original = new[] { box.sizeDelta, box.anchoredPosition };
-                TextUtil.Prune(_Original);
-                _Original[box] = original;
-            }
-            box.sizeDelta = original[0];
-            box.anchoredPosition = original[1];
+            RectGeometry.Restore(_Original, box);
         }
 
         //Bottom edge of a box, in the panel's space

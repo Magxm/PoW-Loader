@@ -406,8 +406,16 @@ namespace EnglishPatch.Hooks
             float move = 0f;
             if (_Adjust.TryGetValue(text.text.Trim(), out Vector2 adjust))
             {
+                int fitted = text.fontSize;
                 text.fontSize = Mathf.Min(_OriginalSize[text], text.fontSize + (int)adjust.x);
                 move = adjust.y * pixel;
+                //Bigger and closer to the icon, but not past the slanted edge (a wider font): the fitted name stays then
+                float halfWidth = TextUtil.LinesWidth(text, text.text) * rect.lossyScale.x / 2f;
+                if ((left + right) / 2f - move + halfWidth > right)
+                {
+                    text.fontSize = fitted;
+                    move = 0f;
+                }
             }
             float center = rect.TransformPoint(rect.rect.center).x;
             rect.position += new Vector3((left + right) / 2f - move - center, 0f, 0f);
@@ -491,7 +499,7 @@ namespace EnglishPatch.Hooks
                 return;
             }
             Text local = null;
-            var others = new List<Text>();
+            var others = new List<KeyValuePair<Text, float>>();
             foreach (WGStringTable label in form.GetComponentsInChildren<WGStringTable>())
             {
                 string id = _Id(label);
@@ -508,7 +516,7 @@ namespace EnglishPatch.Hooks
                 }
                 else
                 {
-                    others.Add(text);
+                    others.Add(new KeyValuePair<Text, float>(text, tab.y));
                 }
             }
 
@@ -517,16 +525,27 @@ namespace EnglishPatch.Hooks
             {
                 return;
             }
-            foreach (Text text in others)
+            foreach (KeyValuePair<Text, float> other in others)
             {
+                Text text = other.Key;
                 float? own = GapToIcon(text);
                 RectTransform rect = text.rectTransform;
                 //A gap that cannot be right (no icon found, or one far away) leaves the name where Fit put it
-                if (own == null || rect.parent == null || Mathf.Abs(own.Value - gap.Value) > text.fontSize * 4f)
+                if (own == null || rect.parent == null || Mathf.Abs(own.Value - gap.Value) > text.fontSize * 4f
+                    || !InkLayout.InkSpanX(text, out float inkLeft, out float inkRight))
                 {
                     continue;
                 }
-                rect.anchoredPosition += new Vector2(rect.parent.InverseTransformVector(new Vector3(gap.Value - own.Value, 0f, 0f)).x, 0f);
+                //The letters stay inside the room Fit gave them (centred where Fit put the name), the same gap only if it fits
+                float middle = rect.TransformPoint(rect.rect.center).x;
+                float half = other.Value * Mathf.Abs(rect.lossyScale.x) / 2f;
+                float least = middle - half - inkLeft, most = middle + half - inkRight;
+                if (least > most)
+                {
+                    continue;
+                }
+                float move = Mathf.Clamp(gap.Value - own.Value, least, most);
+                rect.anchoredPosition += new Vector2(rect.parent.InverseTransformVector(new Vector3(move, 0f, 0f)).x, 0f);
             }
         }
 

@@ -217,8 +217,7 @@ namespace EnglishPatch.Hooks
         //The text starts this much further left in the box
         private const float ShiftLeft = 15f;
 
-        private static readonly Dictionary<RectTransform, Vector2> _OffsetMax = new Dictionary<RectTransform, Vector2>();
-        private static readonly Dictionary<RectTransform, Vector2> _Position = new Dictionary<RectTransform, Vector2>();
+        private static readonly Dictionary<RectTransform, RectGeometry> _Original = new Dictionary<RectTransform, RectGeometry>();
 
         public static void Postfix(RectTransform ___AddEffectBack, Text ___AddEffectTip)
         {
@@ -228,23 +227,12 @@ namespace EnglishPatch.Hooks
                 return;
             }
 
-            //From the prefab's area every time, the tip is shown again and again
+            //From the prefab's area every time, the tip is shown again and again: size and position come back together,
+            //else the left edge kept from the last shift widened the box a little more each time
             RectTransform rect = text.rectTransform;
-            if (!_OffsetMax.TryGetValue(rect, out Vector2 offsetMax))
-            {
-                offsetMax = rect.offsetMax;
-                TextUtil.Prune(_OffsetMax);
-                _OffsetMax[rect] = offsetMax;
-            }
-            rect.offsetMax = offsetMax;
-            if (!_Position.TryGetValue(rect, out Vector2 position))
-            {
-                position = rect.anchoredPosition;
-                TextUtil.Prune(_Position);
-                _Position[rect] = position;
-            }
-            rect.anchoredPosition = position - new Vector2(ShiftLeft, 0f);
-            offsetMax = rect.offsetMax;
+            RectGeometry.Restore(_Original, rect);
+            rect.anchoredPosition -= new Vector2(ShiftLeft, 0f);
+            Vector2 offsetMax = rect.offsetMax;
 
             string original = text.text.Replace('\u00A0', ' ');
             text.horizontalOverflow = HorizontalWrapMode.Wrap;
