@@ -1,6 +1,7 @@
 ﻿using BepInEx;
-using HarmonyLib;
-using HarmonyLib.Tools;
+using BepInEx.Bootstrap;
+using BepInEx.Configuration;
+using BepInEx.Logging;
 using Heluo;
 using Heluo.UI;
 using System;
@@ -12,6 +13,7 @@ using UnityEngine.UI;
 namespace PathOfWuxiaEndingEnglish
 {
     [BepInPlugin(modGUID, modName, modVersion)]
+    [BepInDependency(englishPatchGUID, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInProcess("PathOfWuxia.exe")]
     public class PathOfWuxiaEndingEnglish : BaseUnityPlugin
     {
@@ -19,9 +21,8 @@ namespace PathOfWuxiaEndingEnglish
         private const string modName = "PathOfWuxiaEndingEnglish";
         private const string modVersion = "0.0.0.1";
 
-        private readonly Harmony harmony = new Harmony(modGUID);
-
-        private readonly char directorySeparatorChar = Path.DirectorySeparatorChar;
+        // The font of the endings is set in the English Patch's config file (EndingFont, else Font)
+        private const string englishPatchGUID = "plugins.englishpatch";
 
         // Developer mode enables certain commands that assist with debugging ending translations.
         // Pressing J generates a csv of all ending text based on the <EndingIds> file
@@ -34,115 +35,133 @@ namespace PathOfWuxiaEndingEnglish
         // Option 2: Remove the translation csv.
         private const bool blockTranslation = false;
 
+        // The English Patch's text files, under the game folder like ModAPI's resource folders
+        private static readonly string textFilesFolder = Path.Combine(Path.Combine(Path.Combine(Path.Combine(Path.Combine(
+            Paths.GameRootPath, "ModResources"), "EnglishTranslate"), "Config"), "chs"), "textfiles");
+
+        private static ManualLogSource log;
+
         // a list of ending ids, taken from a file.
         // note, ending ids were retrieved manually through extracting the prefabs
-        private List<string> endingIds;
+        private List<string> endingIds = new List<string>();
 
         void Awake()
         {
-            HarmonyFileLog.Enabled = developerMode;
+            log = Logger;
         }
 
         void Start()
         {
-            // populate endingIds
-            endingIds = new List<string>();
-            try
+            endingIds = new List<string>(ReadTextFile("EndingIds.txt"));
+
+            // the key is the id of the text and the value is the translation
+            Dictionary<string, string> endingTranslationDict = new Dictionary<string, string>();
+            foreach (string translationLine in ReadTextFile("EndingTranslations.csv"))
             {
-                StreamReader reader = new StreamReader($"ModResources{directorySeparatorChar}EnglishTranslate{directorySeparatorChar}Config{directorySeparatorChar}chs{directorySeparatorChar}textfiles{directorySeparatorChar}EndingIds.txt");
-                string endingId;
-                while ((endingId = reader.ReadLine()) != null)
-                {
-                    endingIds.Add(endingId);
-                }
-                reader.Close();
-            }catch(Exception ex)
-            {
-                FileLog.Log("Exception likely due to EndingIds.txt missing. " + ex.Message);
+                ParseEndingTranslationLine(endingTranslationDict, translationLine);
             }
 
-            // populate translation dictionary, where the key is the id of the text and the value is the translation
-            Dictionary<string, string> endingTranslationDict = new Dictionary<string, string>();
+            foreach (string endingId in blockTranslation ? new List<string>() : endingIds)
+            {
+                // Note, do not use <directorySeparatorChar> in Game.Resource.Load, it breaks Heluo's function
+                string pathEnding = $"UI/UIFrom/UIEnding_chs/{endingId}.prefab";
+                GameObject endingObj = Game.Resource.Load<GameObject>(pathEnding);
+                if (endingObj == null)
+                {
+                    continue;
+                }
+
+                foreach (var endingText in EndingTexts(endingId, endingObj))
+                {
+                    if (endingTranslationDict.TryGetValue(endingText.Key, out string translation))
+                    {
+                        endingText.Text.text = translation;
+                        FormatText(endingText.Text, endingText.FontSize);
+                    }
+                }
+
+                Game.Resource.Unload(pathEnding);
+            }
+        }
+
+        // The lines of a file of the English Patch's text files, none (and a warning) when it is missing or unreadable
+        private static string[] ReadTextFile(string fileName)
+        {
+            string path = Path.Combine(textFilesFolder, fileName);
             try
             {
-                StreamReader reader = new StreamReader($"ModResources{directorySeparatorChar}EnglishTranslate{directorySeparatorChar}Config{directorySeparatorChar}chs{directorySeparatorChar}textfiles{directorySeparatorChar}EndingTranslations.csv");
-                string translationLine;
-                while ((translationLine = reader.ReadLine()) != null)
+                if (!File.Exists(path))
                 {
-                    ParseCsvEndingTranslation(endingTranslationDict, translationLine);
+                    log.LogWarning("Ending translation file not found: " + path);
+                    return new string[0];
                 }
-                reader.Close();
+                return File.ReadAllLines(path);
             }
             catch (Exception ex)
             {
-                FileLog.Log("Exception likely due to EndingTranslations.csv missing. " + ex.Message);
+                log.LogError("Could not read " + path + ": " + ex.Message);
+                return new string[0];
+            }
+        }
+
+        /**
+         * Every text of an ending prefab with its translation key and the font size the English text gets:
+         * Location 1, Text/Text00, single text, very commonly found as titles: "<id> title"
+         * Location 2, Text/Grouop, list of text, very commonly found as paragraph text: "<id> line <name>"
+         * Location 3, Text/Grouop01, list of text, used when Grouop is full, found in ending0106f_in0209dead_sub: "<id> line2 <name>"
+         * Location 4, the prefab's own children, found in ending0104_b: "<id> cinematic <name>"
+         * ending0103 does not have any text.
+         */
+        private struct EndingText
+        {
+            public string Key;
+            public Text Text;
+            public int FontSize;
+
+            public EndingText(string key, Text text, int fontSize)
+            {
+                Key = key;
+                Text = text;
+                FontSize = fontSize;
+            }
+        }
+
+        private static readonly string[] lineGroups = { "Grouop", "Grouop01" };
+        private static readonly string[] lineKeys = { "line", "line2" };
+
+        private static IEnumerable<EndingText> EndingTexts(string endingId, GameObject endingObj)
+        {
+            Transform textRoot = endingObj.transform.Find("Text");
+
+            Text titleText = textRoot?.Find("Text00")?.GetComponent<Text>();
+            if (titleText != null)
+            {
+                yield return new EndingText($"{endingId} title", titleText, 16);
             }
 
-            // translate endings based on translation dictionary
-            if (!blockTranslation)
+            for (int group = 0; group < lineGroups.Length; group++)
             {
-                foreach (string endingIdIter in endingIds)
+                Transform lineParent = textRoot?.Find(lineGroups[group]);
+                if (lineParent == null)
                 {
-                    // Note, do not use <directorySeparatorChar> in Game.Resource.Load, it breaks Heluo's function
-                    string pathEnding = $"UI/UIFrom/UIEnding_chs/{endingIdIter}.prefab";
-                    GameObject endingObj = Game.Resource.Load<GameObject>(pathEnding);
-
-                    if(endingObj == null)
+                    continue;
+                }
+                foreach (Transform line in lineParent)
+                {
+                    Text lineText = line.GetComponent<Text>();
+                    if (lineText != null)
                     {
-                        continue;
+                        yield return new EndingText($"{endingId} {lineKeys[group]} {line.name}", lineText, 16);
                     }
+                }
+            }
 
-                    // Location 1, endingObj.Text.Text00, single text, very commonly found as titles
-                    Text titleText = endingObj.transform.Find("Text")?.Find("Text00")?.GetComponent<Text>();
-                    if (titleText != null && endingTranslationDict.ContainsKey($"{endingIdIter} title"))
-                    {
-                        titleText.text = endingTranslationDict[$"{endingIdIter} title"];
-                        FormatText(titleText, 16);
-                    }
-
-                    // Location 2, endingObj.Text.Grouop, list of text, very commonly found as paragraph text
-                    Transform lineParent = endingObj.transform.Find("Text")?.Find("Grouop");
-                    if (lineParent != null)
-                    {
-                        foreach (Transform lineTran in lineParent)
-                        {
-                            if (endingTranslationDict.ContainsKey($"{endingIdIter} line {lineTran.name}"))
-                            {
-                                Text lineTranText = lineTran.GetComponent<Text>();
-                                lineTranText.text = endingTranslationDict[$"{endingIdIter} line {lineTran.name}"];
-                                FormatText(lineTranText, 16);
-                            }
-                        }
-                    }
-
-                    // Location 3, endingObj.Text.Grouop01, list of text, used when Grouop is full, found in ending0106f_in0209dead_sub
-                    Transform lineParent2 = endingObj.transform.Find("Text")?.Find("Grouop01");
-                    if (lineParent2 != null)
-                    {
-                        foreach (Transform lineTran2 in lineParent2)
-                        {
-                            if (endingTranslationDict.ContainsKey($"{endingIdIter} line2 {lineTran2.name}"))
-                            {
-                                Text lineTran2Text = lineTran2.GetComponent<Text>();
-                                lineTran2Text.text = endingTranslationDict[$"{endingIdIter} line2 {lineTran2.name}"];
-                                FormatText(lineTran2Text, 16);
-                            }
-                        }
-                    }
-
-                    // Location 4, endingObj, list of text, found in ending0104_b
-                    // note, a few lines are hard to see in white, we change the colour to black
-                    foreach (Transform endingObjChild in endingObj.transform)
-                    {
-                        Text cinematicText = endingObjChild.GetComponent<Text>();
-                        if (cinematicText != null && endingTranslationDict.ContainsKey($"{endingIdIter} cinematic {endingObjChild.name}"))
-                        {
-                            cinematicText.text = endingTranslationDict[$"{endingIdIter} cinematic {endingObjChild.name}"];
-                            FormatText(cinematicText, 72);
-                        }
-                    }
-
-                    Game.Resource.Unload(pathEnding);
+            foreach (Transform child in endingObj.transform)
+            {
+                Text cinematicText = child.GetComponent<Text>();
+                if (cinematicText != null)
+                {
+                    yield return new EndingText($"{endingId} cinematic {child.name}", cinematicText, 72);
                 }
             }
         }
@@ -155,7 +174,7 @@ namespace PathOfWuxiaEndingEnglish
                 // loading ui ending seems to be what's causing the black screen
                 UIEnding uiEnding = Game.UI.Open<UIEnding>();
 
-                foreach(string endingId in endingIds)
+                foreach (string endingId in endingIds)
                 {
                     uiEnding.AddEnding(endingId);
                 }
@@ -167,67 +186,29 @@ namespace PathOfWuxiaEndingEnglish
             // generates a csv for all endings in the file EndingIds
             if (developerMode && Input.GetKeyDown(KeyCode.J))
             {
-                // write the ending text into a file
-                StreamWriter writer = new StreamWriter($"ModResources{directorySeparatorChar}EnglishTranslateRaw{directorySeparatorChar}EndingTranslations.csv");
-                writer.WriteLine("TextId,Translated,Original");
-
-                foreach(string endingIdIter in endingIds)
+                string dumpPath = Path.Combine(Path.Combine(Path.Combine(Paths.GameRootPath, "ModResources"), "EnglishTranslateRaw"), "EndingTranslations.csv");
+                using (StreamWriter writer = new StreamWriter(dumpPath))
                 {
-                    // Note, do not use <directorySeparatorChar> in Game.Resource.Load, it breaks Heluo's function
-                    string pathEnding = $"UI/UIFrom/UIEnding_chs/{endingIdIter}.prefab";
-                    GameObject endingObj = Game.Resource.Load<GameObject>(pathEnding);
+                    writer.WriteLine("TextId,Translated,Original");
 
-                    if (endingObj == null)
+                    foreach (string endingId in endingIds)
                     {
-                        continue;
-                    }
-
-                    // Location 1, endingObj.Text.Text00, single text, very commonly found as titles
-                    Text titleText = endingObj.transform.Find("Text")?.Find("Text00")?.GetComponent<Text>();
-                    if(titleText != null)
-                    {
-                        string titleStr = RemoveNewLine(titleText.text);
-                        writer.WriteLine($"{endingIdIter} title,,\"{titleStr}\"");
-                    }
-
-                    // Location 2, endingObj.Text.Grouop, list of text, very commonly found as paragraph text
-                    Transform lineParent = endingObj.transform.Find("Text")?.Find("Grouop");
-                    if (lineParent != null)
-                    {
-                        foreach (Transform lineTran in lineParent)
+                        // Note, do not use <directorySeparatorChar> in Game.Resource.Load, it breaks Heluo's function
+                        string pathEnding = $"UI/UIFrom/UIEnding_chs/{endingId}.prefab";
+                        GameObject endingObj = Game.Resource.Load<GameObject>(pathEnding);
+                        if (endingObj == null)
                         {
-                            string lineStr = RemoveNewLine(lineTran.GetComponent<Text>().text);
-                            writer.WriteLine($"{endingIdIter} line {lineTran.name},,\"{lineStr}\"");
+                            continue;
                         }
-                    }
 
-                    // Location 3, endingObj.Text.Grouop01, list of text, used when Grouop is full, found in ending0106f_in0209dead_sub
-                    Transform lineParent2 = endingObj.transform.Find("Text")?.Find("Grouop01");
-                    if (lineParent2 != null)
-                    {
-                        foreach (Transform lineTran2 in lineParent2)
+                        foreach (var endingText in EndingTexts(endingId, endingObj))
                         {
-                            string lineStr2 = RemoveNewLine(lineTran2.GetComponent<Text>().text);
-                            writer.WriteLine($"{endingIdIter} line2 {lineTran2.name},,\"{lineStr2}\"");
+                            writer.WriteLine($"{endingText.Key},,\"{RemoveNewLine(endingText.Text.text)}\"");
                         }
+
+                        Game.Resource.Unload(pathEnding);
                     }
-
-                    // Location 4, endingObj, list of text, found in ending0104_b
-                    foreach (Transform endingObjChild in endingObj.transform)
-                    {
-                        string cinematicText = RemoveNewLine(endingObjChild.GetComponent<Text>()?.text);
-                        if(cinematicText != null)
-                        {
-                            writer.WriteLine($"{endingIdIter} cinematic {endingObjChild.name},,\"{cinematicText}\"");
-                        }
-                    }
-
-                    // ending0103 does not have any text
-
-                    Game.Resource.Unload(pathEnding);
                 }
-
-                writer.Close();
             }
         }
 
@@ -238,42 +219,101 @@ namespace PathOfWuxiaEndingEnglish
         }
 
         /**
-         * Sets <text> to Ariel with a font size of <fontSize>.
+         * Sets <text> to the ending font with a font size of <fontSize>.
          * This function allows english text to fit more easily.
          * Note, overflow behaviours are not specified to keep unity's word wrapping and auto shrink feature.
          */
         private static void FormatText(Text text, int fontSize)
         {
-            text.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+            text.font = EndingFont;
             text.fontSize = fontSize;
+        }
+
+        private static Font endingFont;
+
+        // The font chosen in the English Patch's config file: EndingFont, or Font when it is empty. Arial without the English Patch,
+        // or when the font is not installed. Looked up once.
+        private static Font EndingFont
+        {
+            get
+            {
+                if (endingFont == null)
+                {
+                    string name = EnglishPatchSetting("EndingFont");
+                    if (string.IsNullOrEmpty(name))
+                    {
+                        name = EnglishPatchSetting("Font");
+                    }
+                    endingFont = LoadFont(name);
+                }
+                return endingFont;
+            }
+        }
+
+        // A [Text] setting of the English Patch, empty when the English Patch or the setting is missing
+        private static string EnglishPatchSetting(string key)
+        {
+            if (Chainloader.PluginInfos.TryGetValue(englishPatchGUID, out PluginInfo info) && info.Instance != null
+                && info.Instance.Config.TryGetEntry("Text", key, out ConfigEntry<string> entry))
+            {
+                return entry.Value?.Trim() ?? "";
+            }
+            return "";
+        }
+
+        // An installed Windows font by its name (spaces, dashes and capitals ignored), with Arial behind it for missing characters
+        private static Font LoadFont(string name)
+        {
+            Font arial = Resources.GetBuiltinResource<Font>("Arial.ttf");
+            if (string.IsNullOrEmpty(name) || name.Equals("Arial", StringComparison.OrdinalIgnoreCase))
+            {
+                return arial;
+            }
+
+            string wanted = Simplified(name);
+            foreach (string installed in Font.GetOSInstalledFontNames())
+            {
+                if (Simplified(installed) == wanted)
+                {
+                    Font font = Font.CreateDynamicFontFromOSFont(new[] { installed, "Arial" }, 16);
+                    if (font != null)
+                    {
+                        return font;
+                    }
+                }
+            }
+            log?.LogWarning("Ending font '" + name + "' is not installed, using Arial");
+            return arial;
+        }
+
+        private static string Simplified(string fontName)
+        {
+            return fontName.Replace(" ", "").Replace("-", "").Replace("_", "").ToLowerInvariant();
         }
 
         /**
          * Parse <endingTranslationLine> and add the translation into <endingTranslationDict>
-         * 
-         * The csv is read line by line creating <endingTranslationLine>
-         * <endingTranslationLine> should be in tsv format where:
+         *
+         * EndingTranslations.csv is tab separated despite its name:
          * Column 1 contains the identifier
-         * Column 2 contains the translated text
+         * Column 2 contains the translated text, NEWLINE stands for a line break
          */
-        private static void ParseCsvEndingTranslation(Dictionary<string, string> endingTranslationDict, string endingTranslationLine)
+        private static void ParseEndingTranslationLine(Dictionary<string, string> endingTranslationDict, string endingTranslationLine)
         {
             string[] columns = endingTranslationLine.Split('\t');
-            int columnNum = columns.Length;
 
             // if there are not 2 columns, guaranteed invalid
-            if (columnNum != 2)
+            if (columns.Length != 2)
             {
                 return;
             }
 
             string textId = columns[0];
-            string textTranslation = columns[1];
-
-            // NEWLINE substitutes for a new line character.
-            textTranslation = textTranslation.Replace("NEWLINE", "\n");
-
-            endingTranslationDict.Add(textId, textTranslation);
+            if (endingTranslationDict.ContainsKey(textId))
+            {
+                log.LogWarning("EndingTranslations.csv has " + textId + " more than once, using the last one");
+            }
+            endingTranslationDict[textId] = columns[1].Replace("NEWLINE", "\n");
         }
     }
 }
