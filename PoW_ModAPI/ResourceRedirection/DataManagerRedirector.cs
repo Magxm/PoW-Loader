@@ -16,13 +16,11 @@ using Heluo.Data;
 using Heluo.Resource;
 using Heluo.Utility;
 
-using ModAPI;
-
 using Newtonsoft.Json;
 
 using UnityEngine;
 
-namespace PoW_ModAPI.ResourceRedirection
+namespace ModAPI
 {
     /*
     The Datamanager class of the game reads the games own data files and generates the corresponding objects.
@@ -39,7 +37,7 @@ namespace PoW_ModAPI.ResourceRedirection
         {
             path = __instance.CheckPath(path);
 
-            bool forceSimplified = ModAPI.ModAPI.GetInstance().GetIsForcedSimplifiedChinese();
+            bool forceSimplified = ModAPI.GetInstance().GetIsForcedSimplifiedChinese();
             if (forceSimplified)
             {
                 path = path.Replace("/cht/", "/chs/");
@@ -60,32 +58,38 @@ namespace PoW_ModAPI.ResourceRedirection
                         //First we load the original
                         var resourceRedirector = ResourceRedirectManager.GetInstance();
                         resourceRedirector.ForceOriginalLoadInNextLoad();
-                        byte[] array = ___resource.LoadBytes(dataPath);
+                        byte[] array;
+                        try
+                        {
+                            array = ___resource.LoadBytes(dataPath);
+                        }
+                        finally
+                        {
+                            //Never left on for the next asset (a redirected image would load the original)
+                            resourceRedirector.EndForceOriginalLoad();
+                        }
                         result = ((Activator.CreateInstance(csvDataSourceType, new object[] { array }) as IDictionary));
 
-                        List<string> redirects = resourceRedirector.GetAllRedirects(dataPath);
+                        List<string> redirects = resourceRedirector.GetRedirectRoots(dataPath);
                         //We iterate over every redirect, load it and then replace all entries with same ID.
-                        if (redirects != null)
+                        for (int i = 0; i < redirects.Count; ++i)
                         {
-                            for (int i = 0; i < redirects.Count; ++i)
+                            string rootRedirect = redirects[i];
+                            string absolutePath = Paths.GameRootPath + Path.DirectorySeparatorChar + rootRedirect + Path.DirectorySeparatorChar + path + Path.DirectorySeparatorChar + dataType.Name + ".txt";
+                            byte[] data = File.ReadAllBytes(absolutePath);
+                            IDictionary redirectData = Activator.CreateInstance(csvDataSourceType, new object[] { data }) as IDictionary;
+                            foreach (var id in redirectData.Keys)
                             {
-                                string rootRedirect = redirects[i];
-                                string absolutePath = Paths.GameRootPath + Path.DirectorySeparatorChar + rootRedirect + Path.DirectorySeparatorChar + path + Path.DirectorySeparatorChar + dataType.Name + ".txt";
-                                byte[] data = File.ReadAllBytes(absolutePath);
-                                IDictionary redirectData = Activator.CreateInstance(csvDataSourceType, new object[] { data }) as IDictionary;
-                                foreach (var id in redirectData.Keys)
+                                if (result.Contains(id))
                                 {
-                                    if (result.Contains(id))
-                                    {
-                                        //Debug.Log("Replacing entry " + id);
-                                        //Overwritting
-                                        result[id] = redirectData[id];
-                                    }
-                                    else
-                                    {
-                                        Debug.LogWarning("Adding new custom entry " + id);
-                                        result.Add(id, redirectData[id]);
-                                    }
+                                    //Debug.Log("Replacing entry " + id);
+                                    //Overwritting
+                                    result[id] = redirectData[id];
+                                }
+                                else
+                                {
+                                    Debug.LogWarning("Adding new custom entry " + id);
+                                    result.Add(id, redirectData[id]);
                                 }
                             }
                         }

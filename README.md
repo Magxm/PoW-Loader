@@ -40,7 +40,7 @@ To build the mod yourself:
 
 ### Translation and Update Automation
 
-To get the latest translations or update the translation sheet to match the current game version, use the `PoW_Tool_SheetUtils` tool, which automates these tasks. 
+To get the latest translations or update the translation sheet to match the current game version, use the `PoW_Tool_SheetUtilities` tool (SheetUtilities.exe), which automates these tasks. 
 
 > **Requirements**:
 > - Access to the translation sheets
@@ -74,7 +74,12 @@ This repository leverages **BepInEx** as the underlying mod loader and includes 
 - **Dynamic Asset Overrides**: Support for multiple external asset folders, enabling several mods to register asset overrides.
 - **Prefab Texture Modification**: Ability to modify textures within game prefabs.
 
-Additionally, the `EnglishPatch` plugin is included to support English translations. Place translated asset files into the `Mods/EnglishTranslate` folder, and the plugin will handle loading these resources and resolve display issues.
+Additionally, the `EnglishPatch` plugin is included to support English translations. Place translated asset files into the `ModResources/EnglishTranslate` folder of the game (kept under `Resources/Mods/EnglishTranslate` in this repository), and the plugin will handle loading these resources and resolve display issues.
+
+---
+### Texture Mods
+
+Every `.png` in `ModResources\Textures` (any sub folder, so each mod keeps its own folder) replaces the game texture of the same name: outfits, hair, weapons, accessories. To make one, export the textures of a character with the Dev Tools wardrobe (F8 > Colours > Export textures, written to `TextureDump`), paint over them keeping size and layout, save them with the same file name into `ModResources\Textures\<your mod>\` and press Reload texture mods.
 
 ---
 ### Important Configuration Note for BepInEx
