@@ -32,6 +32,12 @@ namespace ModAPI
             _ForceOriginalNextLoad = true;
         }
 
+        //Ends ForceOriginalLoadInNextLoad when the load it was for did not go through the asset hooks (a file outside the bundles)
+        public void EndForceOriginalLoad()
+        {
+            _ForceOriginalNextLoad = false;
+        }
+
         //The game asks for assets as "Assets/Image/..." or with backslashes, our redirects are stored as "Image/..."
         private static string NormalizePath(string path)
         {
@@ -44,21 +50,51 @@ namespace ModAPI
             return path;
         }
 
-        public bool ExistsRedirect(string path)
+        //A redirect maps a game asset path to the mod folders (roots, e.g. "ModResources/EnglishTranslate") that have a
+        //file for it, in the order they were added; the last one wins for whole files.
+        public bool HasRedirect(string path)
         {
             return PathRedirections.ContainsKey(NormalizePath(path));
         }
 
-        public string GetRedirect(string path)
+        //The mod folder whose file replaces the asset, false when no mod has one
+        public bool TryGetRedirectRoot(string path, out string root)
         {
-            if (PathRedirections.TryGetValue(NormalizePath(path), out List<string> result) && result.Count > 0)
+            if (PathRedirections.TryGetValue(NormalizePath(path), out List<string> roots) && roots.Count > 0)
             {
-                return result[result.Count - 1];
+                root = roots[roots.Count - 1];
+                return true;
             }
 
-            return string.Empty;
+            root = null;
+            return false;
         }
 
+        //Every mod folder that has a file for the asset, in load order; empty when none has
+        public List<string> GetRedirectRoots(string path)
+        {
+            return PathRedirections.TryGetValue(NormalizePath(path), out List<string> roots) ? roots : new List<string>();
+        }
+
+        [Obsolete("Use AddResourceFolder")]
+        public void AddRessourceFolder(string path)
+        {
+            AddResourceFolder(path);
+        }
+
+        [Obsolete("Use HasRedirect")]
+        public bool ExistsRedirect(string path)
+        {
+            return HasRedirect(path);
+        }
+
+        [Obsolete("Use TryGetRedirectRoot; this returns the mod root folder, string.Empty when there is none")]
+        public string GetRedirect(string path)
+        {
+            return TryGetRedirectRoot(path, out string root) ? root : string.Empty;
+        }
+
+        [Obsolete("Use GetRedirectRoots; this returns null when there is no redirect")]
         public List<string> GetAllRedirects(string path)
         {
             PathRedirections.TryGetValue(NormalizePath(path), out List<string> result);
@@ -67,7 +103,11 @@ namespace ModAPI
 
         private string GetRedirectedFilePath(string path)
         {
-            return Paths.GameRootPath + Path.DirectorySeparatorChar + GetRedirect(path) + Path.DirectorySeparatorChar + path;
+            if (!TryGetRedirectRoot(path, out string root))
+            {
+                throw new FileNotFoundException("No mod has a file for " + path, path);
+            }
+            return Paths.GameRootPath + Path.DirectorySeparatorChar + root + Path.DirectorySeparatorChar + path;
         }
 
         //A variant of the images to use where a mod has one, set by a mod before the images are loaded (empty: none).
@@ -84,13 +124,19 @@ namespace ModAPI
 
             string extension = Path.GetExtension(path);
             string variant = path.Substring(0, path.Length - extension.Length) + "_" + ImageVariant + extension;
-            return ExistsRedirect(variant) ? variant : path;
+            return HasRedirect(variant) ? variant : path;
         }
 
         private Texture2D ReadTexture(string path)
         {
             Texture2D texture2D = new Texture2D(2, 2);
-            texture2D.LoadImage(File.ReadAllBytes(GetRedirectedFilePath(VariantPath(path))));
+            //A file that is not a readable image: no texture (the game's own is used), not Unity's red placeholder
+            if (!texture2D.LoadImage(File.ReadAllBytes(GetRedirectedFilePath(VariantPath(path)))))
+            {
+                Debug.LogError("[ResourceRedirectManager] Could not read the image " + path);
+                UnityEngine.Object.Destroy(texture2D);
+                return null;
+            }
             return texture2D;
         }
 
@@ -107,13 +153,17 @@ namespace ModAPI
                 return cached as T;
             }
 
-            if (!ExistsRedirect(path))
+            if (!HasRedirect(path))
             {
                 return default;
             }
 
             T asset = load(path);
-            _AssetCache[key] = asset;
+            //A file that could not be read is not remembered, it is tried again next time
+            if (asset != null)
+            {
+                _AssetCache[key] = asset;
+            }
             return asset;
         }
 
@@ -127,6 +177,10 @@ namespace ModAPI
             return LoadCached(path, p =>
             {
                 Texture2D texture2D = ReadTexture(p);
+                if (texture2D == null)
+                {
+                    return null;
+                }
                 return Sprite.Create(texture2D, new Rect(0f, 0f, texture2D.width, texture2D.height), new Vector2(texture2D.width / 2, texture2D.height / 2));
             });
         }
@@ -149,6 +203,11 @@ namespace ModAPI
             //We need our own texture here. The texture of the original sprite is often a sprite atlas shared with other sprites (item icons etc.),
             //overwriting it with LoadImage replaced the whole atlas and made those sprites disappear until a restart.
             Texture2D texture2D = ReadTexture(path);
+            if (texture2D == null)
+            {
+                //The prefab keeps its own sprite
+                return original;
+            }
 
             Vector2 pivot = new Vector2(original.pivot.x / original.rect.width, original.pivot.y / original.rect.height);
             Sprite sprite = Sprite.Create(texture2D, new Rect(0f, 0f, texture2D.width, texture2D.height), pivot, original.pixelsPerUnit, 0, SpriteMeshType.FullRect, original.border);
@@ -161,7 +220,7 @@ namespace ModAPI
         //Resolves the redirect path for a sprite used inside a prefab. Prefers the path the game bundles told us, falls back to our own files by name.
         private string GetPrefabImagePath(string imageFileName)
         {
-            if (assetNameToPath.TryGetValue(imageFileName, out string path) && ExistsRedirect(path))
+            if (assetNameToPath.TryGetValue(imageFileName, out string path) && HasRedirect(path))
             {
                 return path;
             }
@@ -184,30 +243,41 @@ namespace ModAPI
         {
             string path = NormalizePath(context.Parameters.Name);
 
-            //Debug.LogError("AssetLoading: " + context.Parameters.Name);
-            string rootRedirect = GetRedirect(path);
-            if (string.IsNullOrEmpty(rootRedirect) || _ForceOriginalNextLoad) //_ForceOriginalNextLoad is resetted in AssetLoaded hook
+            //_ForceOriginalNextLoad is reset in the AssetLoaded hook and by EndForceOriginalLoad (DataManagerRedirector)
+            if (_ForceOriginalNextLoad || !HasRedirect(path))
             {
-                //Debug.Log("[ResourceRedirectManager] Found no redirect for " + path);
                 context.Complete(false, false, false);
                 return;
             }
 
-            if (context.Parameters.Type == typeof(Texture2D))
+            Type type = context.Parameters.Type;
+            try
             {
-                context.Asset = LoadTexture2D(path);
+                if (type == typeof(Texture2D))
+                {
+                    context.Asset = LoadTexture2D(path);
+                }
+                else if (type == typeof(Sprite))
+                {
+                    context.Asset = LoadSprite(path);
+                }
+                else if (type == typeof(TextAsset))
+                {
+                    context.Asset = LoadText(path);
+                }
             }
-            else if (context.Parameters.Type == typeof(Sprite))
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                context.Asset = LoadSprite(path);
+                //The mod file is gone or locked: the game's own asset is loaded below
+                Debug.LogError("[ResourceRedirectManager] Could not read " + path + ": " + e.Message);
+                context.Asset = null;
             }
-            else if (context.Parameters.Type == typeof(TextAsset))
+
+            //A type we cannot build from a file (or a file that could not be read): the game's own asset is loaded, not nothing
+            if (context.Asset == null)
             {
-                context.Asset = LoadText(path);
-            }
-            else if (context.Parameters.Type == typeof(Shader))
-            {
-                Debug.LogError("Loading Shader " + context.Parameters.Name);
+                context.Complete(false, false, false);
+                return;
             }
 
             context.Complete(true, true, true);
@@ -217,12 +287,18 @@ namespace ModAPI
 
         public void AssetLoaded(AssetLoadedContext context)
         {
-            //Debug.LogError("AssetLoaded: " + context.Parameters.Name);
             if (!_ForceOriginalNextLoad && Path.GetExtension(context.Parameters.Name) == ".prefab")
             {
                 //It is a prefab, we want to check for child GameObjects and replace them if needed.
                 //Hidden children too: badges such as the life menu "NEW" are hidden in the prefab and only shown later.
                 GameObject prefab = context.Asset as GameObject;
+                if (prefab == null)
+                {
+                    _ForceOriginalNextLoad = false;
+                    context.Complete(false);
+                    return;
+                }
+
                 foreach (UnityEngine.UI.Image childImage in prefab.GetComponentsInChildren<UnityEngine.UI.Image>(true))
                 {
                     //Only plain Images, subclasses manage their sprite themselves
@@ -245,44 +321,33 @@ namespace ModAPI
 
         public void AsyncAssetLoading(AsyncAssetLoadingContext context)
         {
-            //Debug.LogError("AsyncAssetLoading: " + context.Parameters.Name);
             context.Complete(false, false, false);
         }
 
         public void AssetBundleLoading(AssetBundleLoadingContext context)
         {
-            //Debug.LogError("AssetBundleLoading: " + context.Parameters.Path);
             context.Complete(false, false, false);
         }
 
         public void AssetBundleLoaded(AssetBundleLoadedContext context)
         {
             //Caching filenames to their actual path. We need this to modify prefab game objects later on.
+            //Keyed by file name: with the same name in two bundles, the bundle loaded last wins
             foreach (string assetName in context.Bundle.GetAllAssetNames())
             {
-                if (assetNameToPath.ContainsKey(assetName))
-                {
-                    Debug.LogError("[Resource Redirector] An Asset with name " + assetName + " already exists in teh assetNameToPath list. This is a big issue since we need unique asset names!");
-                }
-                else
-                {
-                    string path = NormalizePath(assetName);
-                    assetNameToPath[Path.GetFileName(path)] = path;
-                }
+                string path = NormalizePath(assetName);
+                assetNameToPath[Path.GetFileName(path)] = path;
             }
-            //Debug.LogError("AssetBundleLoaded: " + context.Parameters.Path);
             context.Complete(false);
         }
 
         public void AsyncAssetBundleLoading(AsyncAssetBundleLoadingContext context)
         {
-            //Debug.LogError("AsyncAssetBundleLoading: " + context.Parameters.Path);
             context.Complete(false, false, false);
         }
 
         public void ResourceLoaded(ResourceLoadedContext context)
         {
-            //Debug.LogError("ResourceLoaded: " + context.Parameters.Path);
             context.Complete(false);
         }
 
@@ -326,7 +391,7 @@ namespace ModAPI
 
         /// <summary>
         /// Adds all files including files in subfolders in a directory to the redirect list. Paths
-        /// from the given directory must be equivilant to the paths inside the game files. If the
+        /// from the given directory must be equivalent to the paths inside the game files. If the
         /// same file exists more than once the LAST registered one will be remembered. If the game
         /// tries to read a file that has a redirection setup, we will redirect the load to our own file.
         /// Example: If we registered "ModResources\Translate" and "Config\chs\Battle\Buffer\a.json"
@@ -334,13 +399,13 @@ namespace ModAPI
         /// "Config\chs\Battle\Buffer\a.json" from the game files it will be redirected to "GamePath\ModResources\Translate\Config\chs\Battle\Buffer\a.json".
         /// </summary>
         /// <param name="path">Relative path to game root folder</param>
-        public void AddRessourceFolder(string path)
+        public void AddResourceFolder(string path)
         {
             string absolutePath = Paths.GameRootPath + Path.DirectorySeparatorChar + path;
             if (Directory.Exists(absolutePath))
             {
                 // This path is a valid directory
-                UnityEngine.Debug.Log("[ResourceRedirectManager] Adding Ressource Folder " + absolutePath + " as " + path);
+                UnityEngine.Debug.Log("[ResourceRedirectManager] Adding resource folder " + absolutePath + " as " + path);
                 _AddedFileCount = 0;
                 AddDirectoryToPathRedirection(path, "");
                 UnityEngine.Debug.Log("[ResourceRedirectManager] Added " + _AddedFileCount + " redirects from " + path);
@@ -387,7 +452,7 @@ namespace ModAPI
             path = path.Replace("\\", "/");
             rootPath = rootPath.Replace("\\", "/");
 
-            //Not logging every file here, with thousands of files that slowed down the start and flooded the log. AddRessourceFolder logs the total.
+            //Not logging every file here, with thousands of files that slowed down the start and flooded the log. AddResourceFolder logs the total.
             _AddedFileCount++;
             if (PathRedirections.TryGetValue(path, out List<string> roots))
             {

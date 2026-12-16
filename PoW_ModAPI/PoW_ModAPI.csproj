@@ -39,19 +39,15 @@
     <AssemblyOriginatorKeyFile>ModLoaderKey.pfx</AssemblyOriginatorKeyFile>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Debug\DebugHooks.cs" />
+    <Compile Include="HookPatcher.cs" />
     <Compile Include="IPoWMod.cs" />
     <Compile Include="ResourceRedirection\DataManagerRedirector.cs" />
     <Compile Include="ResourceRedirection\ImageLanguageRedirector.cs" />
     <Compile Include="ResourceRedirection\ResourceRedirectManager.cs" />
-    <Compile Include="UI\Hooks\MainMenu.cs" />
     <Compile Include="UI\Console\Console.cs" />
     <Compile Include="UI\Console\ConsoleScript.cs" />
-    <Compile Include="InspectorScript.cs" />
-    <Compile Include="UI\GUIWindow.cs" />
     <Compile Include="ModAPI.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <Compile Include="UI\ModSettings\ModSettings.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="ModLoaderKey.pfx" />
